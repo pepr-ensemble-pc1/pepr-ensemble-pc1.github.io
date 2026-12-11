@@ -136,7 +136,8 @@ forgejoDefaultServer = "https://v11.next.forgejo.org"
   showLikes = false
   showTableOfContents = false
   cardView = false
-
+ # Tags cachés sur la page Keywords (ex: noms de villes)
+  hiddenTags = ["Bordeaux", "Brest", "Compiègne", "Evry", "Grenoble", "Lille", "Metz", "Nantes", "Nantes & Grenoble", "Paris", "Rennes", "Toulouse", "Valenciennes"]
 [term]
   showHero = false
   # heroStyle = "background" # valid options: basic, big, background, thumbAndBackground
