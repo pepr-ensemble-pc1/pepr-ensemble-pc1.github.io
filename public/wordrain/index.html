@@ -1112,7 +1112,6 @@
 .wordrain-container { position: relative; width: 100%; padding: 8px 0 0; }
 #wordrain-canvas { display: block; }
 .wordrain-hint { font-size: .8rem; color: #64748b; text-align: center; margin: .45rem 0 .6rem; }
-.wordrain-note { font-size: .72rem; color: #94a3b8; text-align: center; margin: 0 0 .4rem; }
 .wordrain-tip {
   position: absolute; z-index: 5; display: none; pointer-events: none;
   background: #fff; border: 1px solid #e2e8f0; border-radius: 8px;
@@ -1167,8 +1166,8 @@
    
 
   function buildIndex(tagData, coocLists) {
-    var index = {};    
-    var display = {};  
+    var index = {};     
+    var display = {};   
     coocLists.forEach(function (list) {
       list.forEach(function (t) { display[String(t).toLowerCase()] = t; });
     });
@@ -1218,12 +1217,35 @@
           if (w > bw) { bw = w; bi = a; bj = b; }
         }
       }
-      if (bw <= 0) { break; } 
+      if (bw <= 0) { break; }  
       clusters[bi] = clusters[bi].concat(clusters[bj]);
       clusters.splice(bj, 1);
     }
     return clusters;
   }
+
+  
+
+  function splitLarge(clusters, maxSize) {
+    var out = clusters.map(function (c) { return c.slice(); });
+    var guard = 0;
+    for (;;) {
+      if (guard++ > 50) { break; }
+      out.sort(function (a, b) { return b.length - a.length; });
+      var big = out[0];
+      if (!big || big.length <= maxSize) { break; }
+      var sorted = big.slice().sort(function (mi, mj) {
+        return tagCount(mj) - tagCount(mi);
+      });
+      var h1 = [], h2 = [];
+      sorted.forEach(function (mi, i) { (i % 2 === 0 ? h1 : h2).push(mi); });
+      out.shift();
+      out.push(h1, h2);
+    }
+    return out;
+  }
+   
+  var tagCount = function () { return 0; };
 
   
 
@@ -1266,9 +1288,12 @@
     var out = { words: [], H: 0, ok: false, scale: 1, related: [], baseY: 0, k: 0 };
     if (!n || W < 40) { return out; }
 
+    tagCount = function (i) { return tagData[i].count; };
+
     var index = buildIndex(tagData, coocLists);
     var C = cooccurrence(n, coocLists, index);
     var clusters = clusterTags(n, C, opts.kMax);
+    clusters = splitLarge(clusters, Math.max(6, Math.ceil(n / 10)));
     out.k = bandPositions(tagData, clusters);
     out.related = relatedLists(n, C);
 
@@ -1282,8 +1307,10 @@
 
     var pad = opts.pad, measure = opts.measure;
     var scale = 1, words = [], H = 0, ok = false;
-     
-    var maxTries = Math.min(400, 120 + n * 3);
+    var maxTries = Math.min(240, 100 + Math.round(n * 1.5));
+    
+
+    var offs = [0, 12, -12, 26, -26, 52, -52, 78, -78];
 
     for (var attempt = 0; attempt < 10 && !ok; attempt++) {
       var prepared = [];
@@ -1317,30 +1344,39 @@
 
       sortedIdx.forEach(function (i) {
         var pr = prepared[i];
-        var cx = pad + pr.t.x * plotW;
+        var baseX = pad + pr.t.x * plotW;
         var half = pr.w / 2;
-         
-        cx = Math.max(half + pad * 0.6, Math.min(W - half - pad * 0.6, cx));
-        var y = TOP + (1 - pr.t.p) * opts.spread + pr.size * 0.5; 
+        var y = TOP + (1 - pr.t.p) * opts.spread + pr.size * 0.5;  
         var step = Math.max(2.5, pr.size * 0.14);
-        var rect, tries = 0, clash;
-        do {
-          rect = { x: cx - half - 1, y: y - pr.size * 0.78, w: pr.w + 2, h: pr.size * 1.04 };
-          clash = false;
-          for (var r = 0; r < placed.length; r++) {
-            var q = placed[r];
-            if (rect.x < q.x + q.w && rect.x + rect.w > q.x &&
-                rect.y < q.y + q.h && rect.y + rect.h > q.y) { clash = true; break; }
+        var rect = null, tries = 0, oi, cx, r, q, p, clash;
+
+        outer:
+        while (tries < maxTries) {
+          for (oi = 0; oi < offs.length; oi++) {
+            cx = baseX + offs[oi];
+            cx = Math.max(half + pad * 0.6, Math.min(W - half - pad * 0.6, cx));
+            r = { x: cx - half - 1, y: y - pr.size * 0.78, w: pr.w + 2, h: pr.size * 1.04 };
+            clash = false;
+            for (q = 0; q < placed.length; q++) {
+              p = placed[q];
+              if (r.x < p.x + p.w && r.x + r.w > p.x &&
+                  r.y < p.y + p.h && r.y + r.h > p.y) { clash = true; break; }
+            }
+            if (!clash) { rect = r; break outer; }
           }
-          if (!clash) { break; }
           y += step;
           tries++;
-        } while (tries < maxTries);
+        }
+        if (!rect) {
+           
+          cx = Math.max(half + pad * 0.6, Math.min(W - half - pad * 0.6, baseX));
+          rect = { x: cx - half - 1, y: y - pr.size * 0.78, w: pr.w + 2, h: pr.size * 1.04 };
+        }
         placed.push(rect);
         if (rect.y + rect.h > maxBottom) { maxBottom = rect.y + rect.h; }
         words.push({
           i: i, name: pr.t.name, count: pr.t.count, url: pr.t.url || null,
-          cx: cx, y: y, size: pr.size, w: pr.w, p: pr.t.p, x: pr.t.x,
+          cx: rect.x + half + 1, y: y, size: pr.size, w: pr.w, p: pr.t.p, x: pr.t.x,
           rgb: pr.t.rgb, rect: rect
         });
       });
@@ -1399,12 +1435,6 @@
   tip.setAttribute('role', 'tooltip');
   container.appendChild(tip);
 
-   
-  var note = document.createElement('p');
-  note.className = 'wordrain-note';
-  note.style.display = 'none';
-  container.appendChild(note);
-
   canvas.setAttribute('role', 'img');
   canvas.setAttribute('aria-label', 'Nuage de mots-clés cliquables : ' +
     tagData.slice().sort(function (a, b) { return b.count - a.count; })
@@ -1422,18 +1452,12 @@
       measure: measure,
       pad:     mobile ? 8  : 14,
       minFont: mobile ? 9.5 : 11,
-      maxFont: mobile ? 21 : 34,
-      spread:  mobile ? 60 : (tablet ? 84 : 100),
+      maxFont: mobile ? 21 : (tablet ? 26 : 28),
+      spread:  mobile ? 50 : (tablet ? 70 : 80),
       barH:    mobile ? 34 : 62,
-      maxH:    mobile ? 420 : 640,
+      maxH:    4000,  
       kMax:    12
     };
-  }
-
-  
-
-  function maxTagsFor() {
-    return W < 480 ? 24 : (W < 800 ? 36 : 48);
   }
 
   
@@ -1469,17 +1493,7 @@
     W = box.w;
     canvasOffset = box.offset;
      
-    var cap = maxTagsFor();
-    shownTags = tagData.length > cap
-      ? tagData.slice().sort(function (a, b) { return b.count - a.count; }).slice(0, cap)
-      : tagData;
-    if (tagData.length > cap) {
-      note.textContent = 'Affichage limité aux ' + cap + ' tags les plus fréquents (sur ' + tagData.length + ').';
-      note.style.display = 'block';
-    } else {
-      note.style.display = 'none';
-    }
-    L = WordRainCore.layout(shownTags, coocData, W, opts());
+    L = WordRainCore.layout(tagData, coocData, W, opts());
     H = Math.max(60, L.H);
     dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(W * dpr));
@@ -1489,9 +1503,8 @@
     canvas.style.marginLeft = canvasOffset ? canvasOffset + 'px' : '';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
      
-    console.info('[wordrain] tags=' + shownTags.length + '/' + tagData.length +
-      ' W=' + W + ' H=' + H + ' échelle=' + L.scale.toFixed(2) +
-      ' ajusté=' + (L.ok ? 'oui' : 'non'));
+    console.info('[wordrain] tags=' + tagData.length + ' W=' + W + ' H=' + H +
+      ' échelle=' + L.scale.toFixed(2) + ' ajusté=' + (L.ok ? 'oui' : 'non'));
     return true;
   }
 
@@ -1680,6 +1693,7 @@
     document.fonts.ready.then(scheduleRelayout);
   }
 })();
+
 
 
 </script>
