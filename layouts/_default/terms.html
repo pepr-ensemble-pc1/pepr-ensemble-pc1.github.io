@@ -36,6 +36,17 @@
       data-oid-likes="likes_taxonomy_{{ .Data.Plural }}"></script>
   {{ end }}
 
+  {{ $hiddenTags := slice }}
+  {{ if eq .Data.Plural "tags" }}
+    {{ $hiddenTags = site.Params.taxonomy.hiddenTags | default slice }}
+  {{ end }}
+  {{ $terms := slice }}
+  {{ range .Data.Terms }}
+    {{ if not (in $hiddenTags .Name) }}
+      {{ $terms = $terms | append . }}
+    {{ end }}
+  {{ end }}
+
   {{ if site.Params.taxonomy.cardView }}
     <section class="w-full grid gap-4 sm:grid-cols-2 md:grid-cols-3">
       {{ range sort .Data.Terms "Count" "desc" }}
