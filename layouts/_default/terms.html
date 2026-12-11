@@ -40,24 +40,22 @@
   {{ if eq .Data.Plural "tags" }}
     {{ $hiddenTags = site.Params.taxonomy.hiddenTags | default slice }}
   {{ end }}
-  {{ $terms := slice }}
-  {{ range .Data.Terms }}
-    {{ if not (in $hiddenTags .Page.Title) }}
-      {{ $terms = $terms | append . }}
-    {{ end }}
-  {{ end }}
 
   {{ if site.Params.taxonomy.cardView }}
     <section class="w-full grid gap-4 sm:grid-cols-2 md:grid-cols-3">
       {{ range sort .Data.Terms "Count" "desc" }}
-        {{ partial "term-link/card.html" . }}
+        {{ if not (in $hiddenTags .Page.Title) }}
+          {{ partial "term-link/card.html" . }}
+        {{ end }}
       {{ end }}
     </section>
   {{ else }}
 
     <section class="flex flex-wrap max-w-prose -mx-2 overflow-hidden">
       {{ range sort .Data.Terms "Count" "desc" }}
-        {{ partial "term-link/text.html" . }}
+        {{ if not (in $hiddenTags .Page.Title) }}
+          {{ partial "term-link/text.html" . }}
+        {{ end }}
       {{ end }}
     </section>
   {{ end }}
