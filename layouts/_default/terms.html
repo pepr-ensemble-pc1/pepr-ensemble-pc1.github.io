@@ -42,7 +42,7 @@
   {{ end }}
   {{ $terms := slice }}
   {{ range .Data.Terms }}
-    {{ if not (in $hiddenTags .Name) }}
+    {{ if not (in $hiddenTags .Page.Title) }}
       {{ $terms = $terms | append . }}
     {{ end }}
   {{ end }}
