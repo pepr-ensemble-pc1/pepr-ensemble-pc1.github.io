@@ -1,0 +1,12 @@
+{{ define "main" }}
+  {{ .Scratch.Set "scope" "single" }}
+  <style>html, body { overflow-x: hidden; }</style>
+  <article class="w-full">
+    <header class="mt-5 max-w-prose mx-auto px-2">
+      <h1 class="mt-0 text-4xl font-extrabold text-neutral-900 dark:text-neutral">{{ .Title | emojify }}</h1>
+    </header>
+    <section class="relative left-1/2 -translate-x-1/2 w-screen mt-4">
+      {{ .Content }}
+    </section>
+  </article>
+{{ end }}

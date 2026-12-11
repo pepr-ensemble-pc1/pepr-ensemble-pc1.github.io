@@ -1,0 +1,617 @@
+{{ $hidden := site.Params.taxonomy.hiddenTags | default slice }}
+{{ $hiddenL := slice }}
+{{ range $hidden }}{{ $hiddenL = $hiddenL | append (lower .) }}{{ end }}
+{{ $tags := slice }}
+{{ range $name, $pages := site.Taxonomies.tags }}
+  {{ if not (in $hiddenL (lower $name)) }}
+    {{ $tags = $tags | append (dict "name" $name "count" (len $pages) "url" (printf "/tags/%s/" ($name | urlize))) }}
+  {{ end }}
+{{ end }}
+{{ $cooc := slice }}
+{{ range where site.RegularPages "Section" "people" }}
+  {{ $ptags := slice }}
+  {{ range .Params.tags }}
+    {{ if not (in $hiddenL (lower .)) }}{{ $ptags = $ptags | append . }}{{ end }}
+  {{ end }}
+  {{ $cooc = $cooc | append $ptags }}
+{{ end }}
+
+<div class="wordrain-container">
+  <canvas id="wordrain-canvas"></canvas>
+  <p class="wordrain-hint">Cliquez sur un mot pour voir les personnes associées · horizontal = similarité sémantique · vertical = importance</p>
+</div>
+
+<style>
+.wordrain-container { position: relative; width: 100%; padding: 8px 0 0; }
+#wordrain-canvas { display: block; }
+.wordrain-hint { font-size: .8rem; color: #64748b; text-align: center; margin: .45rem 0 .6rem; }
+.wordrain-note { font-size: .72rem; color: #94a3b8; text-align: center; margin: 0 0 .4rem; }
+.wordrain-tip {
+  position: absolute; z-index: 5; display: none; pointer-events: none;
+  background: #fff; border: 1px solid #e2e8f0; border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(15,23,42,.12); padding: 6px 10px;
+  font-size: .78rem; color: #334155; white-space: nowrap; line-height: 1.35;
+}
+.wordrain-tip strong { color: #0f172a; }
+.wordrain-tip .wordrain-tip-rel { display: block; color: #64748b; font-size: .72rem; }
+</style>
+
+<script>
+/* ============================================================
+   WordRain core : logique pure, sans DOM.
+   Clustering sémantique par co-occurrence, positionnement,
+   anti-collision, palette de couleurs. Testable sous Node.
+   ============================================================ */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) { module.exports = api; }
+  else { root.WordRainCore = api; }
+})(typeof window !== 'undefined' ? window : globalThis, function () {
+  'use strict';
+
+  /* ---------- couleurs ---------- */
+
+  function hslToRgb(h, s, l) {
+    s /= 100; l /= 100;
+    var c = (1 - Math.abs(2 * l - 1)) * s;
+    var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    var m = l - c / 2;
+    var r = 0, g = 0, b = 0;
+    if (h < 60)       { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else              { r = c; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+
+  /* Dégradé teal -> indigo -> violet, interpolé en HSL.
+     t = position horizontale normalisée (similarité sémantique). */
+  function palette(t) {
+    t = Math.max(0, Math.min(1, t));
+    var a, b, tt;
+    if (t <= 0.5) { a = [176, 62, 33]; b = [232, 64, 50]; tt = t / 0.5; }
+    else          { a = [232, 64, 50]; b = [302, 46, 57]; tt = (t - 0.5) / 0.5; }
+    return hslToRgb(
+      a[0] + (b[0] - a[0]) * tt,
+      a[1] + (b[1] - a[1]) * tt,
+      a[2] + (b[2] - a[2]) * tt
+    );
+  }
+
+  /* ---------- graphe de co-occurrence ---------- */
+
+  function buildIndex(tagData, coocLists) {
+    var index = {};    // nom minuscule -> index du tag
+    var display = {};  // nom minuscule -> casse d'origine (venues des pages)
+    coocLists.forEach(function (list) {
+      list.forEach(function (t) { display[String(t).toLowerCase()] = t; });
+    });
+    tagData.forEach(function (t, i) {
+      var lc = String(t.name).toLowerCase();
+      index[lc] = i;
+      if (display[lc]) { t.name = display[lc]; }
+    });
+    return index;
+  }
+
+  function cooccurrence(n, coocLists, index) {
+    var C = [];
+    for (var i = 0; i < n; i++) { C.push(new Array(n).fill(0)); }
+    coocLists.forEach(function (list) {
+      for (var a = 0; a < list.length; a++) {
+        for (var b = a + 1; b < list.length; b++) {
+          var ia = index[String(list[a]).toLowerCase()];
+          var ib = index[String(list[b]).toLowerCase()];
+          if (ia !== undefined && ib !== undefined && ia !== ib) {
+            C[ia][ib]++; C[ib][ia]++;
+          }
+        }
+      }
+    });
+    return C;
+  }
+
+  /* ---------- clustering agglomératif (regroupe ce qui co-occur) ---------- */
+
+  function clusterTags(n, C, kMax) {
+    var k = Math.max(1, Math.min(kMax || 8, Math.floor(n / 4)));
+    var clusters = [];
+    for (var i = 0; i < n; i++) { clusters.push([i]); }
+    function weight(a, b) {
+      var s = 0;
+      for (var x = 0; x < a.length; x++) {
+        for (var y = 0; y < b.length; y++) { s += C[a[x]][b[y]]; }
+      }
+      return s;
+    }
+    while (clusters.length > k) {
+      var bi = 0, bj = 1, bw = -1;
+      for (var a = 0; a < clusters.length; a++) {
+        for (var b = a + 1; b < clusters.length; b++) {
+          var w = weight(clusters[a], clusters[b]);
+          if (w > bw) { bw = w; bi = a; bj = b; }
+        }
+      }
+      if (bw <= 0) { break; } // plus aucune co-occurrence : on arrête
+      clusters[bi] = clusters[bi].concat(clusters[bj]);
+      clusters.splice(bj, 1);
+    }
+    return clusters;
+  }
+
+  /* Chaque cluster devient une bande verticale, ordonnée par poids total.
+     Dans une bande, les mots sont répartis par importance décroissante. */
+  function bandPositions(tagData, clusters) {
+    var kEff = clusters.length;
+    var bandW = 1 / kEff;
+    var weights = clusters.map(function (cl) {
+      return cl.reduce(function (s, mi) { return s + tagData[mi].count; }, 0);
+    });
+    var order = clusters.map(function (_, c) { return c; })
+      .sort(function (a, b) { return weights[b] - weights[a]; });
+    order.forEach(function (cl, ci) {
+      var list = clusters[cl].slice()
+        .sort(function (a, b) { return tagData[b].count - tagData[a].count; });
+      list.forEach(function (mi, m) {
+        tagData[mi].x = ci * bandW +
+          (list.length > 1 ? ((m + 0.5) / list.length) * bandW : bandW / 2);
+      });
+    });
+    return kEff;
+  }
+
+  /* Tags liés (pour le survol) : co-occurrences triées, top 5. */
+  function relatedLists(n, C) {
+    var rel = [];
+    for (var i = 0; i < n; i++) {
+      var l = [];
+      for (var j = 0; j < n; j++) { if (j !== i && C[i][j] > 0) { l.push([j, C[i][j]]); } }
+      l.sort(function (a, b) { return b[1] - a[1]; });
+      rel.push(l.slice(0, 5).map(function (p) { return p[0]; }));
+    }
+    return rel;
+  }
+
+  /* ---------- layout principal ----------
+     opts :
+       measure(text, sizePx) -> largeur en px
+       pad, minFont, maxFont, spread, barH, maxH
+     Retour : { words (triés par x), H, ok, scale, related, baseY } */
+
+  function layout(tagData, coocLists, W, opts) {
+    var n = tagData.length;
+    var out = { words: [], H: 0, ok: false, scale: 1, related: [], baseY: 0, k: 0 };
+    if (!n || W < 40) { return out; }
+
+    var index = buildIndex(tagData, coocLists);
+    var C = cooccurrence(n, coocLists, index);
+    var clusters = clusterTags(n, C, opts.kMax);
+    out.k = bandPositions(tagData, clusters);
+    out.related = relatedLists(n, C);
+
+    var maxCount = 1;
+    tagData.forEach(function (t) { if (t.count > maxCount) { maxCount = t.count; } });
+    /* Exposant 0.65 : hiérarchie visuelle marquée entre tags rares et fréquents */
+    tagData.forEach(function (t) {
+      t.p = Math.pow(t.count / maxCount, 0.65);
+      t.rgb = palette(t.x);
+    });
+
+    var pad = opts.pad, measure = opts.measure;
+    var scale = 1, words = [], H = 0, ok = false;
+    /* avec beaucoup de mots, la cascade anti-collision doit pouvoir descendre plus loin */
+    var maxTries = Math.min(400, 120 + n * 3);
+
+    for (var attempt = 0; attempt < 10 && !ok; attempt++) {
+      var prepared = [];
+      var maxSize = 0;
+
+      /* 1. Taille et largeur mesurée de chaque mot.
+         Un mot plus large que le canvas est réduit individuellement :
+         il ne peut PLUS JAMAIS déborder horizontalement. */
+      for (var gi = 0; gi < n; gi++) {
+        var t = tagData[gi];
+        var size = (opts.minFont + (opts.maxFont - opts.minFont) * t.p) * scale;
+        var w = measure(t.name, size);
+        var avail = W - 2 * pad;
+        if (w > avail && w > 0) {
+          size = Math.max(8, size * avail / w);
+          w = measure(t.name, size);
+        }
+        if (size > maxSize) { maxSize = size; }
+        prepared.push({ t: t, size: size, w: w });
+      }
+
+      /* 2. Position horizontale : bande sémantique + rangement vertical
+         par importance, avec repli vers le bas en cas de collision
+         (l'effet « pluie » : un mot tombe jusqu'à trouver sa place). */
+      var TOP = Math.max(10, maxSize * 0.34 + 6);
+      var plotW = W - 2 * pad;
+      var sortedIdx = prepared.map(function (_, i) { return i; })
+        .sort(function (a, b) { return prepared[a].t.x - prepared[b].t.x; });
+
+      words = [];
+      var placed = [];
+      var maxBottom = 0;
+
+      sortedIdx.forEach(function (i) {
+        var pr = prepared[i];
+        var cx = pad + pr.t.x * plotW;
+        var half = pr.w / 2;
+        /* marge de sécurité : le mot reste DANS le canvas, garanti */
+        cx = Math.max(half + pad * 0.6, Math.min(W - half - pad * 0.6, cx));
+        var y = TOP + (1 - pr.t.p) * opts.spread + pr.size * 0.5; // ligne de base
+        var step = Math.max(2.5, pr.size * 0.14);
+        var rect, tries = 0, clash;
+        do {
+          rect = { x: cx - half - 1, y: y - pr.size * 0.78, w: pr.w + 2, h: pr.size * 1.04 };
+          clash = false;
+          for (var r = 0; r < placed.length; r++) {
+            var q = placed[r];
+            if (rect.x < q.x + q.w && rect.x + rect.w > q.x &&
+                rect.y < q.y + q.h && rect.y + rect.h > q.y) { clash = true; break; }
+          }
+          if (!clash) { break; }
+          y += step;
+          tries++;
+        } while (tries < maxTries);
+        placed.push(rect);
+        if (rect.y + rect.h > maxBottom) { maxBottom = rect.y + rect.h; }
+        words.push({
+          i: i, name: pr.t.name, count: pr.t.count, url: pr.t.url || null,
+          cx: cx, y: y, size: pr.size, w: pr.w, p: pr.t.p, x: pr.t.x,
+          rgb: pr.t.rgb, rect: rect
+        });
+      });
+
+      /* 3. Hauteur totale = mots + barres + marges. Si ça déborde,
+         on réduit toutes les polices et on recommence. */
+      H = Math.ceil(maxBottom + 14 + opts.barH + 16);
+      ok = H <= opts.maxH;
+      if (ok) { break; }
+      scale *= 0.86;
+    }
+
+    out.words = words; out.H = H; out.ok = ok; out.scale = scale;
+
+    /* 4. Géométrie des barres de fréquence et de leurs lignes. */
+    var barW = Math.max(2.5, Math.min(12, (W - 2 * pad) / Math.max(1, n) * 0.55));
+    var baseY = out.H - 16;
+    words.forEach(function (wd) {
+      wd.barW = barW;
+      wd.barH = Math.max(3, wd.p * opts.barH);
+      wd.barX = wd.cx - barW / 2;
+      wd.barY = baseY - wd.barH;
+      wd.lineY1 = wd.y + wd.size * 0.24;
+      wd.lineY2 = wd.barY;
+    });
+    out.baseY = baseY;
+    return out;
+  }
+
+  return { layout: layout, palette: palette, hslToRgb: hslToRgb };
+});
+
+/* ============================================================
+   WordRain glue : partie navigateur : dessin, animation « pluie »,
+   survol, infobulle, redimensionnement robuste.
+   ============================================================ */
+(function () {
+  var canvas = document.getElementById('wordrain-canvas');
+  if (!canvas || !window.WordRainCore) { return; }
+  var container = canvas.parentElement;
+  var ctx = canvas.getContext('2d');
+
+  var tagData = {{ $tags | jsonify | safeJS }};
+  var coocData = {{ $cooc | jsonify | safeJS }};
+
+  if (!tagData || !tagData.length) { container.style.display = 'none'; return; }
+
+  var FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var W = 0, H = 0, dpr = 1, L = null, canvasOffset = 0;
+  var shownTags = tagData;
+  var hoverIdx = -1, animating = false, played = false, raf = 0, rt = 0;
+
+  /* Infobulle (créée dans le conteneur, position:relative requis) */
+  var tip = document.createElement('div');
+  tip.className = 'wordrain-tip';
+  tip.setAttribute('role', 'tooltip');
+  container.appendChild(tip);
+
+  /* Note affichée quand le nombre de tags est plafonné */
+  var note = document.createElement('p');
+  note.className = 'wordrain-note';
+  note.style.display = 'none';
+  container.appendChild(note);
+
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Nuage de mots-clés cliquables : ' +
+    tagData.slice().sort(function (a, b) { return b.count - a.count; })
+      .slice(0, 5).map(function (t) { return t.name; }).join(', '));
+
+  function measure(text, size) {
+    ctx.font = '600 ' + size + 'px ' + FONT;
+    return ctx.measureText(text).width;
+  }
+
+  function opts() {
+    var mobile = W < 480;
+    var tablet = W >= 480 && W < 800;
+    return {
+      measure: measure,
+      pad:     mobile ? 8  : 14,
+      minFont: mobile ? 9.5 : 11,
+      maxFont: mobile ? 21 : 34,
+      spread:  mobile ? 60 : (tablet ? 84 : 100),
+      barH:    mobile ? 34 : 62,
+      maxH:    mobile ? 420 : 640,
+      kMax:    12
+    };
+  }
+
+  /* Au-delà d'un certain nombre de mots, un word rain devient illisible :
+     on plafonne aux tags les plus fréquents, adapté à la largeur disponible
+     (48 en bureau, 36 en tablette, 24 en mobile : valeurs validées par test). */
+  function maxTagsFor() {
+    return W < 480 ? 24 : (W < 800 ? 36 : 48);
+  }
+
+  /* --- CORRECTIF DU ROGNAGE -------------------------------------
+     On ne devine plus la largeur avec window.innerWidth au chargement
+     (mesurée trop tôt, avant que le CSS du thème ne fixe la colonne :
+     c'est ce qui coupait les mots sur les côtés). À chaque rendu on
+     mesure la partie RÉELLEMENT VISIBLE du conteneur, et le canvas est
+     garanti à l'intérieur. On tient aussi compte des ANCÊTRES du thème
+     (article, main, div avec overflow:hidden) plus étroits que le
+     conteneur : ils rognent aussi, donc on restreint la zone utilisable
+     à leur intersection. Un ResizeObserver relance le calcul quand la
+     colonne change de largeur, quelle qu'en soit la raison. */
+  function visibleBox() {
+    var de = document.documentElement;
+    var vw = de.clientWidth || window.innerWidth;
+    var rect = container.getBoundingClientRect();
+    if (rect.width < 10) { return null; } /* pas encore affiché : le ResizeObserver reprendra */
+    var left = Math.max(rect.left, 0);
+    var right = Math.min(rect.right, vw);
+    var el = container.parentElement, guard = 0;
+    while (el && el !== de && guard++ < 25) {
+      var st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (st) {
+        var ox = st.overflowX || '';
+        if (ox === 'hidden' || ox === 'clip' || ox === 'auto' || ox === 'scroll') {
+          var pr = el.getBoundingClientRect();
+          left = Math.max(left, pr.left);
+          right = Math.min(right, pr.right);
+        }
+      }
+      el = el.parentElement;
+    }
+    var w = Math.floor(right - left);
+    if (w < 160) { w = Math.min(Math.floor(rect.width), vw); left = rect.left; }
+    return { w: Math.max(160, w), offset: Math.max(0, Math.floor(left - rect.left)) };
+  }
+
+  function computeLayout() {
+    var box = visibleBox();
+    if (!box) { return false; }
+    W = box.w;
+    canvasOffset = box.offset;
+    /* plafond adaptatif : les tags les plus fréquents seulement */
+    var cap = maxTagsFor();
+    shownTags = tagData.length > cap
+      ? tagData.slice().sort(function (a, b) { return b.count - a.count; }).slice(0, cap)
+      : tagData;
+    if (tagData.length > cap) {
+      note.textContent = 'Affichage limité aux ' + cap + ' tags les plus fréquents (sur ' + tagData.length + ').';
+      note.style.display = 'block';
+    } else {
+      note.style.display = 'none';
+    }
+    L = WordRainCore.layout(shownTags, coocData, W, opts());
+    H = Math.max(60, L.H);
+    dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(W * dpr));
+    canvas.height = Math.max(1, Math.round(H * dpr));
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    canvas.style.marginLeft = canvasOffset ? canvasOffset + 'px' : '';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    /* ligne de diagnostic : à copier dans le navigateur en cas de souci */
+    console.info('[wordrain] tags=' + shownTags.length + '/' + tagData.length +
+      ' W=' + W + ' H=' + H + ' échelle=' + L.scale.toFixed(2) +
+      ' ajusté=' + (L.ok ? 'oui' : 'non'));
+    return true;
+  }
+
+  /* ---------- dessin d'une scène ---------- */
+
+  function css(rgb, a) { return 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + a + ')'; }
+  function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+
+  function roundBar(x, y, w, h) {
+    var r = Math.min(3, w / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) { ctx.roundRect(x, y, w, h, [r, r, 0, 0]); }
+    else {
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r);
+      ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
+      ctx.lineTo(x + w, y + h);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  /* prog : null = état final ; sinon ms depuis le début de l'animation */
+  function drawScene(prog, hover) {
+    ctx.clearRect(0, 0, W, H);
+    if (!L || !L.words.length) { return; }
+    var showLines = W >= 480;
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+    ctx.beginPath(); ctx.moveTo(0, L.baseY + 0.5); ctx.lineTo(W, L.baseY + 0.5); ctx.stroke();
+
+    var relSet = {};
+    if (hover >= 0) { L.related[L.words[hover].i].forEach(function (j) { relSet[j] = true; }); }
+
+    for (var k = 0; k < L.words.length; k++) {
+      var wd = L.words[k];
+      var y = wd.y, alpha = 1, barH = wd.barH, lineA = showLines ? 0.12 : 0, barA = 0.85;
+
+      if (prog !== null) {
+        /* animation d'entrée : le mot tombe à sa place, la barre pousse */
+        var e = easeOut(clamp01((prog - k * 14) / 700));
+        y = wd.y - (1 - e) * 46;
+        alpha = e;
+        var be = easeOut(clamp01((prog - (320 + k * 6)) / 600));
+        barH = wd.barH * be;
+        lineA = showLines ? 0.12 * be : 0;
+      } else if (hover >= 0) {
+        if (k === hover) { alpha = 1; lineA = showLines ? 0.4 : 0; barA = 0.95; }
+        else if (relSet[wd.i]) { alpha = 0.85; lineA = showLines ? 0.18 : 0; barA = 0.45; }
+        else { alpha = 0.15; lineA = 0; barA = 0.15; }
+      }
+
+      if (lineA > 0.01) {
+        ctx.strokeStyle = css(wd.rgb, lineA);
+        ctx.beginPath();
+        ctx.moveTo(wd.cx, y + wd.size * 0.24);
+        ctx.lineTo(wd.cx, wd.barY);
+        ctx.stroke();
+      }
+      if (barH > 0.5) {
+        ctx.fillStyle = css(wd.rgb, barA);
+        roundBar(wd.barX, L.baseY - barH, wd.barW, barH);
+      }
+      if (alpha > 0.01) {
+        ctx.save();
+        if (prog === null && hover === k) {
+          ctx.shadowColor = css(wd.rgb, 0.55);
+          ctx.shadowBlur = 14;
+        }
+        ctx.font = '600 ' + wd.size + 'px ' + FONT;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = css(wd.rgb, alpha);
+        ctx.fillText(wd.name, wd.cx, y);
+        ctx.restore();
+      }
+    }
+  }
+
+  /* ---------- animation d'entrée ---------- */
+
+  function play() {
+    played = true;
+    if (reduced) { drawScene(null, -1); return; }
+    animating = true;
+    var t0 = performance.now();
+    var total = 320 + L.words.length * 6 + 1400;
+    (function frame(now) {
+      var p = now - t0;
+      drawScene(p, -1);
+      if (p < total && !reduced) { raf = requestAnimationFrame(frame); }
+      else { animating = false; drawScene(null, hoverIdx); }
+    })(t0);
+  }
+
+  /* ---------- survol, infobulle, clic ---------- */
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function showTip(wd) {
+    var rel = L.related[wd.i].slice(0, 3).map(function (j) { return shownTags[j].name; });
+    var html = '<strong>' + esc(wd.name) + '</strong> · ' + wd.count +
+      (wd.count > 1 ? ' personnes' : ' personne');
+    if (rel.length) {
+      html += '<span class="wordrain-tip-rel">proches : ' + rel.map(esc).join(', ') + '</span>';
+    }
+    tip.innerHTML = html;
+    tip.style.display = 'block';
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var left = canvasOffset + wd.cx - tw / 2;
+    left = Math.max(4, Math.min(canvasOffset + W - tw - 4, left));
+    var top = wd.rect.y - th - 10;
+    if (top < 0) { top = wd.rect.y + wd.rect.h + 10; }
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+  function hideTip() { tip.style.display = 'none'; }
+
+  function hit(mx, my) {
+    if (!L) { return -1; }
+    for (var k = L.words.length - 1; k >= 0; k--) {
+      var rc = L.words[k].rect;
+      if (mx >= rc.x - 2 && mx <= rc.x + rc.w + 2 &&
+          my >= rc.y - 2 && my <= rc.y + rc.h + 2) { return k; }
+    }
+    return -1;
+  }
+
+  canvas.addEventListener('mousemove', function (e) {
+    if (animating || !played) { return; }
+    var r = canvas.getBoundingClientRect();
+    var idx = hit(e.clientX - r.left, e.clientY - r.top);
+    if (idx !== hoverIdx) {
+      hoverIdx = idx;
+      drawScene(null, idx);
+      if (idx >= 0) { showTip(L.words[idx]); } else { hideTip(); }
+      canvas.style.cursor = idx >= 0 ? 'pointer' : 'default';
+    }
+  });
+
+  canvas.addEventListener('mouseleave', function () {
+    if (animating) { return; }
+    hoverIdx = -1;
+    drawScene(null, -1);
+    hideTip();
+    canvas.style.cursor = 'default';
+  });
+
+  canvas.addEventListener('click', function (e) {
+    if (!L) { return; }
+    var r = canvas.getBoundingClientRect();
+    var idx = hit(e.clientX - r.left, e.clientY - r.top);
+    if (idx >= 0 && L.words[idx].url) { window.location.href = L.words[idx].url; }
+  });
+
+  /* ---------- recalcul robuste ---------- */
+
+  function relayout() {
+    if (!computeLayout()) { return; }
+    hideTip();
+    hoverIdx = -1;
+    if (!played) { play(); }
+    else { drawScene(null, -1); }
+  }
+
+  function scheduleRelayout() {
+    clearTimeout(rt);
+    rt = setTimeout(relayout, 120);
+  }
+
+  if (window.ResizeObserver) {
+    /* se déclenche aussi quand la colonne du thème change de largeur,
+       pas seulement quand la fenêtre est redimensionnée */
+    new ResizeObserver(scheduleRelayout).observe(container);
+  } else {
+    window.addEventListener('resize', scheduleRelayout);
+    relayout();
+  }
+  /* une fois les polices du site chargées, les largeurs changent : on relance */
+  if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+    document.fonts.ready.then(scheduleRelayout);
+  }
+})();
+
+
+</script>

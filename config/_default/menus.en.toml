@@ -56,7 +56,12 @@
   name = "Research"
   pageRef = "research"
   weight = 20
-
+  
+[[main]]
+  name = "Word Rain"
+  pageRef = "wordrain"
+  weight = 30
+  
 [[main]]
   name = "Publications"
   pageRef = "publications"
