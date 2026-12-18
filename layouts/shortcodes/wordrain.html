@@ -1,24 +1,190 @@
 {{ $hidden := site.Params.taxonomy.hiddenTags | default slice }}
 {{ $hiddenL := slice }}
 {{ range $hidden }}{{ $hiddenL = $hiddenL | append (lower .) }}{{ end }}
-{{ $tags := slice }}
+
+{{/* Les personnes sont des branch bundles (kind « section »), donc
+     absentes de site.RegularPages : on prend les pages enfants de la
+     section « people ». */}}
+{{ $people := slice }}
+{{ with site.GetPage "section" "people" }}{{ $people = .Pages }}{{ end }}
+
+{{/* ============================================================
+     Fusion des mots-clés répétés :
+     - insensible à la casse (Virtual Reality = virtual reality)
+     - synonymes déclarés dans params.toml [taxonomy.tagAliases]
+       (clé = alias en minuscules, valeur = nom canonique)
+     ============================================================ */}}
+{{ $aliasMap := dict }}
+{{ range $alias, $canon := (site.Params.taxonomy.tagAliases | default dict) }}
+  {{ $aliasMap = merge $aliasMap (dict (lower $alias) $canon) }}
+{{ end }}
+
+{{/* toCanon : nom minuscule -> clé canonique minuscule */}}
+{{ $toCanon := dict }}
+{{ $canons := slice }}
+{{ $allNames := slice }}
 {{ range $name, $pages := site.Taxonomies.tags }}
-  {{ if not (in $hiddenL (lower $name)) }}
-    {{ $tags = $tags | append (dict "name" $name "count" (len $pages) "url" (printf "/tags/%s/" ($name | urlize))) }}
+  {{ $allNames = $allNames | append $name }}
+{{ end }}
+{{ range $people }}
+  {{ range .Params.tags }}{{ $allNames = $allNames | append . }}{{ end }}
+{{ end }}
+{{ range $allNames }}
+  {{ $lc := lower . }}
+  {{ if not (isset $toCanon $lc) }}
+    {{ $c := $lc }}
+    {{ if isset $aliasMap $lc }}{{ $c = lower (index $aliasMap $lc) }}{{ end }}
+    {{ $toCanon = merge $toCanon (dict $lc $c) }}
+    {{ if not (in $canons $c) }}{{ $canons = $canons | append $c }}{{ end }}
   {{ end }}
 {{ end }}
-{{ $cooc := slice }}
-{{ range where site.RegularPages "Section" "people" }}
-  {{ $ptags := slice }}
-  {{ range .Params.tags }}
-    {{ if not (in $hiddenL (lower .)) }}{{ $ptags = $ptags | append . }}{{ end }}
+
+{{/* Pour chaque nom minuscule, la casse la plus fréquente (pour l'affichage) */}}
+{{ $bestCase := dict }}
+{{ range $name, $pages := site.Taxonomies.tags }}
+  {{ $lc := lower $name }}
+  {{ $n := len $pages }}
+  {{ if not (isset $bestCase $lc) }}
+    {{ $bestCase = merge $bestCase (dict $lc (dict "name" $name "n" $n "url" (printf "/tags/%s/" ($name | urlize)))) }}
+  {{ else }}
+    {{ $b := index $bestCase $lc }}
+    {{ if gt $n $b.n }}
+      {{ $bestCase = merge $bestCase (dict $lc (dict "name" $name "n" $n "url" (printf "/tags/%s/" ($name | urlize)))) }}
+    {{ end }}
   {{ end }}
-  {{ $cooc = $cooc | append $ptags }}
+{{ end }}
+
+{{/* canonInfo : clé canonique -> nom d'affichage + url.
+     Priorité au nom canonique déclaré dans tagAliases, sinon la
+     casse la plus fréquente parmi les tags réels. */}}
+{{ $canonInfo := dict }}
+{{ range $alias, $canon := $aliasMap }}
+  {{ $cl := lower $canon }}
+  {{ if not (isset $canonInfo $cl) }}
+    {{/* URL : page du tag réel le plus fréquent parmi le nom canonique
+         et ses alias (le nom affiché n'existe pas forcément comme tag
+         réel, ex. « Human-Computer Interaction (HCI) »). */}}
+    {{ $bestUrl := "" }}{{ $bestN := -1 }}
+    {{ if isset $bestCase $cl }}
+      {{ $b := index $bestCase $cl }}{{ $bestUrl = $b.url }}{{ $bestN = $b.n }}
+    {{ end }}
+    {{ range $a2, $c2 := $aliasMap }}
+      {{ if eq (lower $c2) $cl }}
+        {{ $b := index $bestCase $a2 }}
+        {{ if and $b (gt $b.n $bestN) }}{{ $bestUrl = $b.url }}{{ $bestN = $b.n }}{{ end }}
+      {{ end }}
+    {{ end }}
+    {{ $canonInfo = merge $canonInfo (dict $cl (dict "name" $canon "url" $bestUrl)) }}
+  {{ end }}
+{{ end }}
+{{ range $canon := $canons }}
+  {{ if not (isset $canonInfo $canon) }}
+    {{ $best := "" }}{{ $bestN := -1 }}{{ $bestUrl := "" }}
+    {{ range $lc, $c := $toCanon }}
+      {{ if eq $c $canon }}
+        {{ $b := index $bestCase $lc }}
+        {{ if and $b (gt $b.n $bestN) }}{{ $best = $b.name }}{{ $bestN = $b.n }}{{ $bestUrl = $b.url }}{{ end }}
+      {{ end }}
+    {{ end }}
+    {{ if $best }}{{ $canonInfo = merge $canonInfo (dict $canon (dict "name" $best "url" $bestUrl)) }}{{ end }}
+  {{ end }}
+{{ end }}
+
+{{/* $tags agrégés par clé canonique (somme des counts) */}}
+{{ $agg := dict }}
+{{ range $name, $pages := site.Taxonomies.tags }}
+  {{ $lc := lower $name }}
+  {{ if not (in $hiddenL $lc) }}
+    {{ $canon := index $toCanon $lc }}
+    {{ $info := index $canonInfo $canon }}
+    {{ if $info }}
+      {{ if isset $agg $canon }}
+        {{ $old := index $agg $canon }}
+        {{ $agg = merge $agg (dict $canon (dict "name" $old.name "count" (add $old.count (len $pages)) "url" $old.url)) }}
+      {{ else }}
+        {{ $agg = merge $agg (dict $canon (dict "name" $info.name "count" (len $pages) "url" $info.url)) }}
+      {{ end }}
+    {{ end }}
+  {{ end }}
+{{ end }}
+{{ $tags := slice }}
+{{ range $canon, $e := $agg }}
+  {{ $tags = $tags | append $e }}
+{{ end }}
+
+{{/* ============================================================
+     Grands ensembles (params.toml [taxonomy.tagParents]) :
+     tags « parents » ajoutés EN PLUS des mots-clés existants.
+     count = nombre de personnes ayant au moins un tag du groupe ;
+     url = page du tag membre le plus fréquent.
+     ============================================================ */}}
+{{ $parentDefs := slice }}
+{{ range $p := (site.Params.taxonomy.tagParents | default slice) }}
+  {{ $pname := $p.name }}
+  {{/* membres résolus en clés canoniques réellement présentes */}}
+  {{ $mcanons := slice }}
+  {{ range $p.members }}
+    {{ $mc := lower . }}
+    {{ $ck := $mc }}
+    {{ if isset $toCanon $mc }}{{ $ck = index $toCanon $mc }}{{ end }}
+    {{ if and (isset $agg $ck) (not (in $mcanons $ck)) }}{{ $mcanons = $mcanons | append $ck }}{{ end }}
+  {{ end }}
+  {{ if $mcanons }}
+    {{ $bestUrl := "" }}{{ $bestN := -1 }}
+    {{ range $ck := $mcanons }}
+      {{ $e := index $agg $ck }}
+      {{ if gt $e.count $bestN }}{{ $bestN = $e.count }}{{ $bestUrl = $e.url }}{{ end }}
+    {{ end }}
+    {{ $pcount := 0 }}
+    {{ range $people }}
+      {{ $has := false }}
+      {{ range .Params.tags }}
+        {{ $lc := lower . }}
+        {{ if not (in $hiddenL $lc) }}
+          {{ $ck := $lc }}
+          {{ if isset $toCanon $lc }}{{ $ck = index $toCanon $lc }}{{ end }}
+          {{ if in $mcanons $ck }}{{ $has = true }}{{ end }}
+        {{ end }}
+      {{ end }}
+      {{ if $has }}{{ $pcount = add $pcount 1 }}{{ end }}
+    {{ end }}
+    {{ if gt $pcount 0 }}
+      {{ $tags = $tags | append (dict "name" $pname "count" $pcount "url" $bestUrl "parent" true) }}
+      {{ $parentDefs = $parentDefs | append (dict "name" $pname "mcanons" $mcanons) }}
+    {{ end }}
+  {{ end }}
+{{ end }}
+
+{{/* Co-occurrences : tags remplacés par leur nom canonique, dédoublonnés,
+     plus les grands ensembles dont la personne a au moins un membre */}}
+{{ $cooc := slice }}
+{{ range $people }}
+  {{ $pcanons := slice }}
+  {{ range .Params.tags }}
+    {{ $lc := lower . }}
+    {{ if not (in $hiddenL $lc) }}
+      {{ $ck := $lc }}
+      {{ if isset $toCanon $lc }}{{ $ck = index $toCanon $lc }}{{ end }}
+      {{ if not (in $pcanons $ck) }}{{ $pcanons = $pcanons | append $ck }}{{ end }}
+    {{ end }}
+  {{ end }}
+  {{ $ptags := slice }}
+  {{ range $ck := $pcanons }}
+    {{ $info := index $canonInfo $ck }}
+    {{ if and $info (not (in $ptags $info.name)) }}{{ $ptags = $ptags | append $info.name }}{{ end }}
+  {{ end }}
+  {{ range $pd := $parentDefs }}
+    {{ $hit := false }}
+    {{ range $ck := $pcanons }}{{ if in $pd.mcanons $ck }}{{ $hit = true }}{{ end }}{{ end }}
+    {{ if and $hit (not (in $ptags $pd.name)) }}{{ $ptags = $ptags | append $pd.name }}{{ end }}
+  {{ end }}
+  {{/* append aplatit les slices : on stocke chaque liste sérialisée en JSON */}}
+  {{ $cooc = $cooc | append ($ptags | jsonify) }}
 {{ end }}
 
 <div class="wordrain-container">
   <canvas id="wordrain-canvas"></canvas>
-  <p class="wordrain-hint">Cliquez sur un mot pour voir les personnes associées · horizontal = similarité sémantique · vertical = importance</p>
+  <p class="wordrain-hint">Cliquez sur un mot pour voir les personnes associées · horizontal = similarité sémantique · vertical = importance · <strong>mots en gras = grands ensembles</strong> (clique = tag membre le plus fréquent)</p>
 </div>
 
 <style>
@@ -242,11 +408,11 @@
       for (var gi = 0; gi < n; gi++) {
         var t = tagData[gi];
         var size = (opts.minFont + (opts.maxFont - opts.minFont) * t.p) * scale;
-        var w = measure(t.name, size);
+        var w = measure(t.name, size, t.parent);
         var avail = W - 2 * pad;
         if (w > avail && w > 0) {
           size = Math.max(8, size * avail / w);
-          w = measure(t.name, size);
+          w = measure(t.name, size, t.parent);
         }
         if (size > maxSize) { maxSize = size; }
         prepared.push({ t: t, size: size, w: w });
@@ -299,7 +465,7 @@
         words.push({
           i: i, name: pr.t.name, count: pr.t.count, url: pr.t.url || null,
           cx: rect.x + half + 1, y: y, size: pr.size, w: pr.w, p: pr.t.p, x: pr.t.x,
-          rgb: pr.t.rgb, rect: rect
+          rgb: pr.t.rgb, rect: rect, parent: !!pr.t.parent
         });
       });
 
@@ -342,7 +508,7 @@
   var ctx = canvas.getContext('2d');
 
   var tagData = {{ $tags | jsonify | safeJS }};
-  var coocData = {{ $cooc | jsonify | safeJS }};
+  var coocData = [{{ delimit $cooc "," | safeJS }}];
 
   if (!tagData || !tagData.length) { container.style.display = 'none'; return; }
 
@@ -364,8 +530,8 @@
     tagData.slice().sort(function (a, b) { return b.count - a.count; })
       .slice(0, 5).map(function (t) { return t.name; }).join(', '));
 
-  function measure(text, size) {
-    ctx.font = '600 ' + size + 'px ' + FONT;
+  function measure(text, size, bold) {
+    ctx.font = (bold ? '800 ' : '600 ') + size + 'px ' + FONT;
     return ctx.measureText(text).width;
   }
 
@@ -508,7 +674,7 @@
           ctx.shadowColor = css(wd.rgb, 0.55);
           ctx.shadowBlur = 14;
         }
-        ctx.font = '600 ' + wd.size + 'px ' + FONT;
+        ctx.font = (wd.parent ? '800 ' : '600 ') + wd.size + 'px ' + FONT;
         ctx.textAlign = 'center';
         ctx.fillStyle = css(wd.rgb, alpha);
         ctx.fillText(wd.name, wd.cx, y);
@@ -620,6 +786,7 @@
     window.addEventListener('resize', scheduleRelayout);
     relayout();
   }
+  
   /* une fois les polices du site chargées, les largeurs changent : on relance */
   if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
     document.fonts.ready.then(scheduleRelayout);

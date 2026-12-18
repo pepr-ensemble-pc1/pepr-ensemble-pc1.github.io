@@ -138,6 +138,58 @@ forgejoDefaultServer = "https://v11.next.forgejo.org"
   cardView = false
  # Tags cachés sur la page Keywords (ex: noms de villes)
   hiddenTags = ["Bordeaux", "Brest", "Compiègne", "Evry", "Grenoble", "Lille", "Metz", "Nantes", "Nantes & Grenoble", "Paris", "Rennes", "Toulouse", "Valenciennes"]
+  # Synonymes fusionnés dans le nuage de mots-clés (wordrain) :
+  # clé = alias en minuscules, valeur = nom canonique affiché.
+  # La fusion est de toute façon insensible à la casse.
+  [taxonomy.tagAliases]
+    "vr" = "Virtual Reality"
+    "ar" = "Augmented Reality"
+    "xr" = "Extended Reality"
+    "mr" = "Mixed Reality"
+    "hci" = "Human-Computer Interaction (HCI)"
+    "human-computer interaction" = "Human-Computer Interaction (HCI)"
+    "human–computer interaction" = "Human-Computer Interaction (HCI)"
+    "asymmetric collaboration" = "Asymmetric Collaboration"
+    "asymmetric remote collaboration" = "Asymmetric Collaboration"
+    "immersive techonologies" = "Immersive Technologies"
+
+  # Grands ensembles : tags « parents » ajoutés au nuage EN PLUS des
+  # mots-clés existants (rien n'est supprimé). Le compteur d'un parent
+  # = nombre de personnes ayant au moins un tag du groupe ; son lien
+  # pointe vers la page du tag membre le plus fréquent.
+  [[taxonomy.tagParents]]
+    name = "Extended Reality (XR)"
+    members = ["Extended Reality", "Virtual Reality", "Augmented Reality", "Mixed Reality", "AR/MR Interaction", "CAVE", "Collaborative Virtual Environment", "Immersive Activities", "Immersive Technologies", "Immersive Teleclinics", "3D Interaction"]
+  [[taxonomy.tagParents]]
+    name = "Collaboration & Joint Action"
+    members = ["Collaboration", "Remote Collaboration", "Asymmetric Collaboration", "Asymmetric Interactions", "Colocated Collaboration", "Collaborative Behaviour", "Collaborative Work", "Creative Collaboration", "Collaborative Learning", "Collaborative Visualization", "Collaboration Tools", "Joint Action", "Sense of Joint Agency", "Team Interaction", "Collective Intelligence", "Workspace Awareness", "Cooperative Gestures", "Asynchronous Interaction"]
+  [[taxonomy.tagParents]]
+    name = "Haptics & Tactile Interaction"
+    members = ["Haptics", "Haptic Collaboration", "Haptics Design", "Haptic Communication", "Visuo-Haptic Illusion", "Vibrotactile Feedback", "Kinesthetic Modality", "Interpersonal Touch"]
+  [[taxonomy.tagParents]]
+    name = "Multimodal & Multisensory Interaction"
+    members = ["Multimodal Interaction", "Multimodal Interfaces", "Multimodal Feedback", "Multisensory Perception", "Spatial Sound Composition", "Freeform Interfaces"]
+  [[taxonomy.tagParents]]
+    name = "Human-Computer Interaction & Interfaces"
+    members = ["Human-Computer Interaction (HCI)", "Human-Centered Computing", "User-Centered Design", "Human Factors", "Ergonomics", "Human Perception", "Intelligent User Interfaces", "Tangible User Interface", "Ubiquitous Interaction", "Personalization"]
+  [[taxonomy.tagParents]]
+    name = "AI, Agency & Neurotechnology"
+    members = ["AI", "Generative Artificial Intelligence", "Human Activity Recognition", "Passive BCI", "Inter-Brain Synchrony", "Sense of Agency"]
+  [[taxonomy.tagParents]]
+    name = "Health, Care & Accessibility"
+    members = ["Patient-Therapist Interaction", "Music Therapy", "Mental Health Prevention", "Intellectual Disability", "Assistive Technology", "Accessibility", "Teleassistance", "Caregiver", "Physical Therapy", "Fatigue", "Psychology", "Emotional Presence"]
+  [[taxonomy.tagParents]]
+    name = "Learning & Professional Training"
+    members = ["Learning", "Professional Training", "Transversal Skills", "Mentorship Model", "Problem-Solving"]
+  [[taxonomy.tagParents]]
+    name = "Design, Arts & Creativity"
+    members = ["Design Cognition", "Sketching", "Lighting Design", "Image-Based Lighting", "Exhibition Design", "Digital Fashion Design", "Artistic Context", "Musical Instruments", "3D Authoring"]
+  [[taxonomy.tagParents]]
+    name = "Simulation, Environments & Industry"
+    members = ["Physics-Based Simulation", "Digital Twin", "Industry 4.0", "Industry of the Future", "Navigation", "Wayfinding", "Mobility", "Everyday Spaces", "Heterogeneous Environments", "Isolated Environments", "Object Tracking"]
+  [[taxonomy.tagParents]]
+    name = "Privacy & Ethics"
+    members = ["Bystander Privacy", "Privacy Negotiation"]
 [term]
   showHero = false
   # heroStyle = "background" # valid options: basic, big, background, thumbAndBackground
